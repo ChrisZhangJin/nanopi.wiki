@@ -1,0 +1,19 @@
+### nanopi
+
+**English**
+- [[Home]]
+- [[Configuration]]
+- [[Plugin Development|Plugin-Development]]
+- [[Plugin Capabilities|Plugin-Capabilities]]
+- [[Debugging Plugins|Debugging-Plugins]]
+
+**中文**
+- [[首页|Home-zh]]
+- [[配置|Configuration-zh]]
+- [[写插件|Plugin-Development-zh]]
+- [[能力门|Plugin-Capabilities-zh]]
+- [[调试插件|Debugging-Plugins-zh]]
+
+---
+<sub>v0.11.0 · source of truth:
+`wit/nanopi-extension.wit`</sub>
