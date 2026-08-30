@@ -14,6 +14,7 @@ A minimal Pi port written in Rust. This is the documentation for users and plugi
 
 | What you want | Page |
 |---|---|
+| Get the lay of the land — what nanopi actually does | [[Features]] |
 | Configure a model, API key, or understand config precedence | [[Configuration]] |
 | Write your own WASM plugin | [[Plugin-Development]] |
 | Understand what a plugin can reach (files, network) | [[Plugin-Capabilities]] |

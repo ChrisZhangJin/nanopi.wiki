@@ -14,6 +14,7 @@
 
 | 你想做什么 | 去哪页 |
 |---|---|
+| 先看看 nanopi 到底实现了什么 | [[Features-zh]] |
 | 配置模型 / API key / 两级配置的优先级 | [[Configuration-zh]] |
 | 写一个自己的 WASM 插件 | [[Plugin-Development-zh]] |
 | 搞清楚插件能访问什么（文件、网络） | [[Plugin-Capabilities-zh]] |

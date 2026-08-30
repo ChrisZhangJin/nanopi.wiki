@@ -2,6 +2,7 @@
 
 **English**
 - [[Home]]
+- [[Features]]
 - [[Configuration]]
 - [[Plugin Development|Plugin-Development]]
 - [[Plugin Capabilities|Plugin-Capabilities]]
@@ -9,6 +10,7 @@
 
 **中文**
 - [[首页|Home-zh]]
+- [[特性总览|Features-zh]]
 - [[配置|Configuration-zh]]
 - [[写插件|Plugin-Development-zh]]
 - [[能力门|Plugin-Capabilities-zh]]
