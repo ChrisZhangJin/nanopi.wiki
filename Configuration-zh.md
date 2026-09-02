@@ -129,5 +129,6 @@ url_allowlist = []        # 空 = 拒绝一切
 
 ## 相关
 
+- `[hooks.*]` 每个事件的细节 → [[生命周期 hooks|Hooks-zh]]
 - 写插件 → [[Plugin-Development-zh]]
 - 能力门 → [[Plugin-Capabilities-zh]]

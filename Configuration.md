@@ -130,5 +130,6 @@ When `path` points at a directory it is scanned **one level deep, non-recursivel
 
 ## Related
 
+- Every `[hooks.*]` event in detail → [[Hooks]]
 - Writing a plugin → [[Plugin-Development]]
 - Capability gates → [[Plugin-Capabilities]]

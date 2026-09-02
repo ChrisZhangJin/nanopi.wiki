@@ -27,6 +27,8 @@ world extension {
 - `list-tools` is called once at load time and returns a JSON array of tools with their JSON Schema. A component that doesn't export it is rejected as "not a nanopi extension".
 - `execute-tool` is called once per tool invocation and returns `{"content": "...", "is_error": false}`.
 
+**Note what is *not* in that world: hooks.** Plugins receive no lifecycle events — the world is exactly these exports plus `list-commands` / `execute-command`. Hooks are a separate, shell-command-based mechanism; see [[Hooks]] if you want to observe or veto the agent's lifecycle rather than add a tool.
+
 ---
 
 ## Step 1: Create the project
@@ -401,3 +403,4 @@ if body.starts_with("error: ") {
 
 - Debug your tools without an LLM → [[Debugging-Plugins]]
 - Full capability semantics → [[Plugin-Capabilities]]
+- Lifecycle hooks (the other extension mechanism) → [[Hooks]]

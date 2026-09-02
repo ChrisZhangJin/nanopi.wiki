@@ -27,6 +27,8 @@ world extension {
 - `list-tools` 在加载时调用一次，返回工具的 JSON 数组（含 JSON Schema）。不导出它的 component 会被判定为"不是 nanopi extension"。
 - `execute-tool` 每次工具调用一次，返回 `{"content": "...", "is_error": false}`。
 
+**注意这个 world 里*没有*的东西：hooks。** 插件收不到任何生命周期事件——world 就是上面这些导出，加上 `list-commands` / `execute-command`。hooks 是另一套独立机制，基于 shell 命令；如果你想观察或否决 agent 的生命周期而不是新增工具，见 [[生命周期 hooks|Hooks-zh]]。
+
 ---
 
 ## 步骤 1：建项目
@@ -409,3 +411,4 @@ if body.starts_with("error: ") {
 
 - 不启动 LLM 就调试你的工具 → [[Debugging-Plugins-zh]]
 - 能力门的完整语义 → [[Plugin-Capabilities-zh]]
+- 生命周期 hooks（另一套扩展机制）→ [[生命周期 hooks|Hooks-zh]]
