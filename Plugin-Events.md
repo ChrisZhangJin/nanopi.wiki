@@ -4,7 +4,8 @@
 
 > **Tracks v0.12.0** (`3a762b1`). The ABI is `wit/nanopi-extension.wit` (`world extension-events`);
 > the grant is validated in `src/agent/hook::parse_event_grants`, the intersection is computed in
-> `src/wasm/loader.rs`, and delivery goes through `src/subscriber.rs`.
+> `src/wasm/loader.rs` (which is also where the `try_lock`-and-drop delivery lives), and
+> emission is driven from `src/subscriber.rs`.
 > Design notes and the full rationale: `docs/v0.12-events.md`.
 > Re-verify with: `cargo test --features wasm -- --test-threads=1`
 
@@ -47,7 +48,11 @@ export handle-event: func(event: string, payload-json: string) -> string
 ["tool_execution_start", "turn_start"]
 ```
 
-The intersection is computed once, at load, and **never re-derived**. That is what makes a plugin's `list-events` unable to self-expand its own grant. An event the plugin asked for and you did not grant is reported at startup as "requested but refused", so a subscription that is silently doing nothing tells you why.
+The intersection is computed once, at load, and **never re-derived**. That is what makes a plugin's `list-events` unable to self-expand its own grant. An event the plugin asked for and you did not grant is named at startup, so a subscription that is silently doing nothing tells you why:
+
+```
+requested event "input" but the config's `events` did not grant it — not delivered.
+```
 
 **Absent or empty `events` grants nothing.** A plugin exporting `list-events` receives no deliveries at all until its requests appear in your config too — the same deny-by-default shape as `url_allowlist` and `allow_tools`.
 
