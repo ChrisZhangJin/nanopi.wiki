@@ -2,7 +2,7 @@
 
 # Feature overview
 
-> **Tracks v0.11.0** (`f76e5af`). A map of what nanopi actually does, by area.
+> **Tracks v0.12.0** (`3a762b1`). A map of what nanopi actually does, by area.
 > For install steps and the full CLI flag table, see the [README](https://github.com/ChrisZhangJin/nanopi#readme).
 
 nanopi is a minimal [Pi](https://github.com/badlogic/pi-mono) port in Rust — a coding agent that ships as a single static musl binary with no runtime dependencies.
@@ -67,9 +67,13 @@ The tool registry normalizes mangled tool names, which some gateways produce.
 - Input history persists across sessions
 - **Mid-stream steering** — typing while a turn is running injects into it rather than queuing behind it (v0.11.0)
 
-**Slash commands:** `/model` `/settings` `/keybindings` `/skills` `/session` `/name` `/compact` `/fork` `/new` `/resume` `/export` `/import` `/copy` `/reload` `/hotkeys` `/exit`
+**Slash commands:** `/model` `/settings` `/keybindings` `/skills` `/tools` `/session` `/name` `/compact` `/fork` `/new` `/resume` `/export` `/import` `/copy` `/reload` `/hotkeys` `/quit` `/exit`
 
-`/reload` hot-reloads skills, config, settings, and context files without restarting.
+Loaded skills join the same palette as `/skill:<name>`, and so do plugin-registered commands, with the plugin's name attached. Plugin commands are interactive-mode only — `nanopi -p` has no palette, though that plugin's tools still work there.
+
+`/tools` is the inventory page: callable tools tagged `[builtin]` or `[plugin:<name>]`, then a `Plugin grants` row per plugin, then a `Watching events` section. It reads the live registry, not a startup snapshot, so it stays right after `/new` or `/resume`.
+
+`/reload` hot-reloads skills, config, settings, and context files without restarting. It deliberately does **not** re-read `[[extensions]]`, and says so.
 
 **Non-interactive** `-p` mode follows Claude Code semantics, with `--output json` for scripting and prompt-on-stdin support.
 
@@ -77,23 +81,27 @@ The tool registry normalizes mangled tool names, which some gateways produce.
 
 ## Extensibility
 
-Four separate mechanisms, in rough order of power:
+Five separate mechanisms, in rough order of power:
 
 **Context files.** `AGENTS.md` / `CLAUDE.md` discovery, Pi-parity. Disable with `-C`.
 
 **Skills.** Implements the [Agent Skills spec](https://agentskills.io/specification). Drop a `SKILL.md` into `~/.nanopi/skills/<name>/`, invoke as `/skill:<name>`, or let the model find it via the auto-appended `<available_skills>` block. Project-local skills require trust.
 
-**Hooks.** Shell commands fired at lifecycle points, `snake_case` keys in `~/.nanopi/settings.toml`.
+**Hooks.** Shell commands fired at lifecycle points, `snake_case` keys under `[hooks.*]` in `config.toml` (`settings.toml` still works, and is legacy).
 
 | Family | Events |
 |---|---|
-| Claude Code parity | `pre_tool_use`, `post_tool_use`, `user_prompt_submit` |
-| Pi lifecycle (v0.11.0) | `before_agent_start`, `turn_start`, `turn_end`, `message_end` |
+| Tool calls | `tool_execution_start`, `tool_execution_end` |
+| Prompt | `before_agent_start`, `input` |
+| Turn / message | `turn_start`, `turn_end`, `message_end` |
+| Session | `session_start`, `session_shutdown` |
 | Compaction | `session_before_compact`, `session_compact` |
 
-`pre_tool_use` can block a call; `post_tool_use` can *transform* the result content. `before_agent_start` can return early with a synthetic message. The rest are advisory.
+Eleven events, all carrying **PI's names**. v0.12 renamed the four that used to borrow Claude Code's — `pre_tool_use` → `tool_execution_start`, `post_tool_use` → `tool_execution_end`, `user_prompt_submit` → `input`, `session_end` → `session_shutdown` — with no alias and no deprecation period. An old key is a **config load error** that names its replacement, because a silently-ignored `[[hooks.pre_tool_use]]` block means the user believes they have a guard on `bash` and has nothing.
 
-**WASM plugins** (v0.11.0). Sandboxed components under wasmtime with per-capability opt-in — see [[Plugin-Development]] and [[Plugin-Capabilities]].
+`tool_execution_start` can block a call or rewrite its arguments; `tool_execution_end` can *transform* the result content. `before_agent_start` and `input` can abort the turn or rewrite the prompt. The rest are advisory — a block from them is reported and then discarded. Details in [[Hooks]].
+
+**WASM plugins** (v0.11.0, widened in v0.12.0). Sandboxed components under wasmtime with per-capability opt-in. As of v0.12 a plugin can also **observe** all eleven lifecycle events — the same payloads a shell hook gets, but observe-only: `handle-event`'s return value is discarded. In one sentence: plugins observe, hooks can refuse. See [[Plugin-Development]], [[Plugin-Capabilities]] and [[Plugin-Events]].
 
 **Custom system prompt.** `--system-prompt` replaces the built-in identity/guidelines block; `--append-system-prompt` adds to it. Both take literal text or a file path. Without flags, nanopi discovers `.nanopi/SYSTEM.md` and `.nanopi/APPEND_SYSTEM.md` (project, then global).
 
@@ -103,7 +111,19 @@ Four separate mechanisms, in rough order of power:
 
 **Project trust.** Project-local resources — skills, `SYSTEM.md`, project config — are gated on a trust decision, since a cloned repo is untrusted input. `-a` trusts for one run, `-N` distrusts, and a persisted decision covers future runs. The global equivalents need no gate: that's your own machine.
 
-**Plugin capabilities.** WASM plugins get nothing by default. Filesystem reads are gated on `allow_fs` and confined to the working directory with canonicalized paths. Network is gated twice — `allow_network`, then a host allowlist that denies everything when empty. Details in [[Plugin-Capabilities]].
+**Plugin capabilities.** WASM plugins get nothing by default. v0.12 grew the host surface from three imports to **nine**, six of them behind a grant:
+
+| Import | Gate |
+|---|---|
+| `host-log`, `host-notify` | none — output is not access. Bounded by a rate limit (10 notify lines per plugin per turn) rather than a grant |
+| `host-fs-read` | `allow_fs`, and the canonicalized path must stay inside the working directory |
+| `host-http-get` | `allow_network` **plus** `url_allowlist`; an empty allowlist denies everything |
+| `host-store-get` / `host-store-set` | `allow_store` — a keyed store the host maps to a file, so the plugin never names a path |
+| `host-set-context` | `allow_context` — text the *model reads as instruction*; every change is announced in your scrollback |
+| `host-call-tool` | `allow_tools`, **per tool name**; `[]` denies everything, and your hooks still fire on the call |
+| `host-send-user-message` | `allow_send_message` — the only capability that spends money, so it warns on its own |
+
+Lifecycle observation is the seventh grant, `events`, with its own page: [[Plugin-Events]]. Sharp combinations warn at startup — `events` + `allow_network`, `allow_store` + `allow_network`, `allow_context` + `allow_network`, `bash` in `allow_tools`, and `allow_send_message` at all. Details in [[Plugin-Capabilities]].
 
 **`--no-hooks`** is an emergency switch that disables every hook.
 
@@ -125,7 +145,8 @@ Settings and keybindings live separately in `settings.toml`, editable through `/
 
 | Version | Notes |
 |---|---|
-| **v0.11.0** | WASM extensions with gated `host-fs-read` / `host-http-get`; Pi lifecycle hooks; mid-stream steering; configurable tool exec mode |
+| **v0.12.0** | One event vocabulary — four hook keys renamed to PI's names, old keys a hard config error; plugin lifecycle events (`world extension-events`, observe-only, granted by `events`); six new host imports (`host-store-*`, `host-notify`, `host-set-context`, `host-call-tool`, `host-send-user-message`) with their gates; `/tools` grows `Plugin grants` and `Watching events` sections |
+| v0.11.0 | WASM extensions with gated `host-fs-read` / `host-http-get` and plugin-registered slash commands; Pi lifecycle hooks; mid-stream steering; configurable tool exec mode |
 | v0.10.0 | Custom system prompt; explicit `api_kind` beats vendor sniff; readable tool failures in `-p`; UPX-packed release (1.6 MB) |
 | v0.9.x | First-run wizard; `/settings` + `/keybindings`; 8-vendor dispatch; retry envelope |
 | v0.9.0 | Skills (Pi parity); `--skill` / `--no-skills`; `user_prompt_submit` hook |
@@ -134,7 +155,7 @@ Settings and keybindings live separately in `settings.toml`, editable through `/
 | v0.5 | Tools (`read`/`write`/`edit`/`bash`); `-p` mode; JSON output; hooks |
 | v0.1 | Single-file OpenAI streaming demo |
 
-> The README's version table currently stops at v0.10.0 while the tree is on 0.11.0 — treat `VERSION` and `Cargo.toml` as authoritative.
+> The README's version table stops at v0.11.0, and on the v0.12.0 branch `VERSION` and `Cargo.toml` still read `0.11.0` — the bump lands with the release tag. Treat `VERSION` and `Cargo.toml` as authoritative for what a *build* is, and this table for what has *shipped in the tree*.
 
 ---
 

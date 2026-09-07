@@ -2,7 +2,7 @@
 
 # 特性总览
 
-> **对应 v0.11.0**（`f76e5af`）。按领域梳理 nanopi 实际实现了什么。
+> **对应 v0.12.0**（`3a762b1`）。按领域梳理 nanopi 实际实现了什么。
 > 安装步骤和完整的 CLI 参数表见 [README](https://github.com/ChrisZhangJin/nanopi#readme)。
 
 nanopi 是 [Pi](https://github.com/badlogic/pi-mono) 的 Rust 精简移植——一个编码 agent，产物是单个静态 musl 二进制，无运行时依赖。
@@ -67,9 +67,13 @@ nanopi 是 [Pi](https://github.com/badlogic/pi-mono) 的 Rust 精简移植——
 - 输入历史跨会话保留
 - **流式中途转向**——生成过程中打字会注入当前这轮，而不是排队等下一轮（v0.11.0）
 
-**斜杠命令：** `/model` `/settings` `/keybindings` `/skills` `/session` `/name` `/compact` `/fork` `/new` `/resume` `/export` `/import` `/copy` `/reload` `/hotkeys` `/exit`
+**斜杠命令：** `/model` `/settings` `/keybindings` `/skills` `/tools` `/session` `/name` `/compact` `/fork` `/new` `/resume` `/export` `/import` `/copy` `/reload` `/hotkeys` `/quit` `/exit`
 
-`/reload` 可热重载 skills、config、settings 和上下文文件，无需重启。
+已加载的 skills 会以 `/skill:<name>` 出现在同一个命令面板里，插件注册的命令也一样，并带上插件名。插件命令只在交互模式下可用——`nanopi -p` 没有面板，但该插件的工具在那边照样能用。
+
+`/tools` 是清点页：先是模型可调用的工具（标 `[builtin]` 或 `[plugin:<name>]`），然后每个插件一行 `Plugin grants`，最后是 `Watching events`。它读的是活的 registry，不是启动时的快照，所以 `/new`、`/resume` 之后依然准确。
+
+`/reload` 可热重载 skills、config、settings 和上下文文件，无需重启。但它刻意**不**重新读取 `[[extensions]]`，并会明确说明这一点。
 
 **非交互** `-p` 模式遵循 Claude Code 语义，`--output json` 便于脚本化，也支持 prompt 从 stdin 管道传入。
 
@@ -77,23 +81,27 @@ nanopi 是 [Pi](https://github.com/badlogic/pi-mono) 的 Rust 精简移植——
 
 ## 可扩展性
 
-四套彼此独立的机制，按能力从弱到强：
+五套彼此独立的机制，按能力从弱到强：
 
 **上下文文件。** `AGENTS.md` / `CLAUDE.md` 发现，与 Pi 对齐。`-C` 关闭。
 
 **Skills。** 实现了 [Agent Skills 规范](https://agentskills.io/specification)。把 `SKILL.md` 放进 `~/.nanopi/skills/<name>/`，用 `/skill:<name>` 调用，或让模型通过系统提示里自动追加的 `<available_skills>` 块自行发现。项目级 skills 需要信任。
 
-**Hooks。** 在生命周期节点触发的 shell 命令，配置在 `~/.nanopi/settings.toml`，键名是 `snake_case`。
+**Hooks。** 在生命周期节点触发的 shell 命令，写在 `config.toml` 的 `[hooks.*]` 下，键名是 `snake_case`（`settings.toml` 仍然有效，但已是 legacy）。
 
 | 类别 | 事件 |
 |---|---|
-| Claude Code 对齐 | `pre_tool_use`、`post_tool_use`、`user_prompt_submit` |
-| Pi 生命周期（v0.11.0） | `before_agent_start`、`turn_start`、`turn_end`、`message_end` |
+| 工具调用 | `tool_execution_start`、`tool_execution_end` |
+| Prompt | `before_agent_start`、`input` |
+| 轮次 / 消息 | `turn_start`、`turn_end`、`message_end` |
+| 会话 | `session_start`、`session_shutdown` |
 | 压缩 | `session_before_compact`、`session_compact` |
 
-`pre_tool_use` 可以拦截调用；`post_tool_use` 可以**改写**结果内容；`before_agent_start` 可以带一条合成消息提前返回。其余是 advisory。
+十一个事件，全部用 **PI 的命名**。v0.12 把原先借用 Claude Code 的那四个改了名——`pre_tool_use` → `tool_execution_start`、`post_tool_use` → `tool_execution_end`、`user_prompt_submit` → `input`、`session_end` → `session_shutdown`——不留别名，也没有过渡期。用旧键名会**导致配置加载失败**，错误里点名新键。因为最坏的结果是 `[[hooks.pre_tool_use]]` 被静默忽略：用户以为自己给 `bash` 装了道闸，其实什么都没有，而且没有任何地方提示。
 
-**WASM 插件**（v0.11.0）。跑在 wasmtime 里的沙箱组件，能力逐项 opt-in——见 [[Plugin-Development-zh]] 和 [[Plugin-Capabilities-zh]]。
+`tool_execution_start` 可以拦截调用或改写参数；`tool_execution_end` 可以**改写**结果内容；`before_agent_start` 和 `input` 可以中止本轮或改写 prompt。其余是 advisory——它们的 block 会被打印出来然后丢弃。细节见 [[生命周期 hooks|Hooks-zh]]。
+
+**WASM 插件**（v0.11.0，v0.12.0 大幅拓宽）。跑在 wasmtime 里的沙箱组件，能力逐项 opt-in。v0.12 起插件还可以**观察**全部十一个生命周期事件，payload 和 shell hook 拿到的完全一致，但只能观察：`handle-event` 的返回值被丢弃。一句话：插件只看，hooks 才能拒。见 [[Plugin-Development-zh]]、[[Plugin-Capabilities-zh]] 和 [[插件事件订阅|Plugin-Events-zh]]。
 
 **自定义系统提示。** `--system-prompt` 替换内置的身份/准则块，`--append-system-prompt` 追加。两者都接受字面文本或文件路径。不带 flag 时，nanopi 会发现 `.nanopi/SYSTEM.md` 和 `.nanopi/APPEND_SYSTEM.md`（先项目后全局）。
 
@@ -103,7 +111,19 @@ nanopi 是 [Pi](https://github.com/badlogic/pi-mono) 的 Rust 精简移植——
 
 **项目信任。** 项目级资源——skills、`SYSTEM.md`、项目配置——都受信任决策管控，因为 clone 下来的仓库属于不可信输入。`-a` 为本次运行授信，`-N` 拒绝，持久化的决策覆盖后续运行。全局的同类文件不需要这道门：那是你自己的机器。
 
-**插件能力。** WASM 插件默认什么都拿不到。文件读取受 `allow_fs` 管控且限制在工作目录内，路径先 canonicalize 再检查。网络要过两道门——`allow_network`，再加一个 host 白名单，空白名单拒绝一切。细节见 [[Plugin-Capabilities-zh]]。
+**插件能力。** WASM 插件默认什么都拿不到。v0.12 把宿主导入从三个扩到了 **九个**，其中六个各有一道门：
+
+| 导入 | 门 |
+|---|---|
+| `host-log`、`host-notify` | 无——输出不等于访问。用速率限制而非授权来兜（notify 每插件每轮 10 行） |
+| `host-fs-read` | `allow_fs`，且 canonicalize 之后的路径必须仍在工作目录内 |
+| `host-http-get` | `allow_network` **加** `url_allowlist`；空白名单拒绝一切 |
+| `host-store-get` / `host-store-set` | `allow_store`——插件给的是 key，文件位置由宿主决定，插件永远不指定路径 |
+| `host-set-context` | `allow_context`——这段文字会被**模型当成指令读**，所以每次变更都会在 scrollback 里公告 |
+| `host-call-tool` | `allow_tools`，**按工具名逐个授权**；`[]` 拒绝一切，而且你的 hooks 照样在这些调用上触发 |
+| `host-send-user-message` | `allow_send_message`——唯一会花钱的能力，因此它单独出现就会告警 |
+
+生命周期观察是第七道门 `events`，单独一页：[[插件事件订阅|Plugin-Events-zh]]。几种危险组合会在启动时告警——`events` + `allow_network`、`allow_store` + `allow_network`、`allow_context` + `allow_network`、`allow_tools` 里含 `bash`，以及只要出现 `allow_send_message`。细节见 [[Plugin-Capabilities-zh]]。
 
 **`--no-hooks`** 是紧急开关，一次性禁用所有钩子。
 
@@ -125,7 +145,8 @@ Settings 和键位单独放在 `settings.toml`，可通过 `/settings` 和 `/key
 
 | 版本 | 内容 |
 |---|---|
-| **v0.11.0** | WASM 扩展，带门控的 `host-fs-read` / `host-http-get`；Pi 生命周期钩子；流式中途转向；可配置的工具执行模式 |
+| **v0.12.0** | 统一事件词汇——四个 hook 键改用 PI 命名，旧键直接报错；插件可订阅生命周期事件（`world extension-events`，只观察，由 `events` 授权）；六个新宿主导入（`host-store-*`、`host-notify`、`host-set-context`、`host-call-tool`、`host-send-user-message`）及各自的门；`/tools` 新增 `Plugin grants` 和 `Watching events` 两段 |
+| v0.11.0 | WASM 扩展，带门控的 `host-fs-read` / `host-http-get`，以及插件注册的斜杠命令；Pi 生命周期钩子；流式中途转向；可配置的工具执行模式 |
 | v0.10.0 | 自定义系统提示；显式 `api_kind` 覆盖 vendor 嗅探；`-p` 模式下工具失败可读化；UPX 压缩发布（1.6 MB） |
 | v0.9.x | 首次运行向导；`/settings` + `/keybindings`；8 vendor 分发；重试信封 |
 | v0.9.0 | Skills（与 Pi 对齐）；`--skill` / `--no-skills`；`user_prompt_submit` 钩子 |
@@ -134,7 +155,7 @@ Settings 和键位单独放在 `settings.toml`，可通过 `/settings` 和 `/key
 | v0.5 | 工具（`read`/`write`/`edit`/`bash`）；`-p` 模式；JSON 输出；钩子 |
 | v0.1 | 单文件 OpenAI 流式 demo |
 
-> README 的版本表目前停在 v0.10.0，而代码树已是 0.11.0——以 `VERSION` 和 `Cargo.toml` 为准。
+> README 的版本表停在 v0.11.0；而在 v0.12.0 分支上，`VERSION` 和 `Cargo.toml` 仍写着 `0.11.0`——版本号是随 release tag 才 bump 的。判断"手上这个构建是什么"以 `VERSION` 和 `Cargo.toml` 为准，判断"代码树里已经有什么"以本表为准。
 
 ---
 
