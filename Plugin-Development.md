@@ -2,7 +2,7 @@
 
 # Writing a nanopi plugin
 
-> **Tracks v0.11.0** (`f76e5af`). Every command here was actually run on Linux with wasmtime 19.
+> **Tracks v0.12.0** (`3a762b1`). The build commands here were run on Linux with wasmtime 19.
 > The interface is defined by `wit/nanopi-extension.wit` in the repo — if this page disagrees with it, the repo wins.
 
 ---
@@ -11,23 +11,56 @@
 
 A plugin is a **standalone WASM component**, not a crate that links nanopi. It never does `use nanopi::...`; its only dependency is usually `serde_json`.
 
-The whole contract between host and plugin is the world in `wit/nanopi-extension.wit`:
+The whole contract between host and plugin is `wit/nanopi-extension.wit`, which declares **three worlds**:
 
 ```wit
 world extension {
-    import host-log:      func(level: u8, message: string);
-    import host-fs-read:  func(path: string) -> string;
-    import host-http-get: func(url: string) -> string;
+    import host-log:               func(level: u8, message: string);
+    import host-fs-read:           func(path: string) -> string;
+    import host-http-get:          func(url: string) -> string;
+    import host-store-get:         func(key: string) -> string;
+    import host-store-set:         func(key: string, value: string) -> string;
+    import host-notify:            func(text: string) -> string;
+    import host-set-context:       func(text: string) -> string;
+    import host-call-tool:         func(name: string, args-json: string) -> string;
+    import host-send-user-message: func(text: string) -> string;
 
     export list-tools:   func() -> string;
     export execute-tool: func(name: string, args-json: string) -> string;
+}
+
+world extension-commands {
+    include extension;
+    export list-commands:   func() -> string;
+    export execute-command: func(name: string, args: string) -> string;
+}
+
+world extension-events {
+    include extension-commands;
+    export list-events:  func() -> string;
+    export handle-event: func(event: string, payload-json: string) -> string;
 }
 ```
 
 - `list-tools` is called once at load time and returns a JSON array of tools with their JSON Schema. A component that doesn't export it is rejected as "not a nanopi extension".
 - `execute-tool` is called once per tool invocation and returns `{"content": "...", "is_error": false}`.
+- Every import except `host-log` and `host-notify` is refused unless the user granted it in that plugin's `[[extensions]]` entry. A refusal is an in-band `error: `-prefixed string, never a trap. Full semantics: [[Plugin-Capabilities]].
 
-**Note what is *not* in that world: hooks.** Plugins receive no lifecycle events — the world is exactly these exports plus `list-commands` / `execute-command`. Hooks are a separate, shell-command-based mechanism; see [[Hooks]] if you want to observe or veto the agent's lifecycle rather than add a tool.
+### Pick a world, and pick the smallest one
+
+The worlds are a **linear ladder**, not a lattice:
+
+```
+extension  ⊂  extension-commands  ⊂  extension-events
+```
+
+**WIT cannot express an optional export.** `wasm-tools component new` fails if a world declares an export the module does not define — so targeting a higher world means implementing *every* export below it, even the ones you have no use for. An events-only plugin exports `list-commands` returning `"[]"` and an `execute-command` that returns an error; two-line stubs, and the accepted cost of not maintaining four worlds today and eight after the next feature.
+
+The host is looser than the toolchain here: it resolves `list-commands`, `execute-command` and `list-events` *optionally*, so plugins compiled against the older worlds keep loading unchanged. It is the guest-side build that forces the stubs. (One asymmetry: if your `list-events` names any events, a missing `handle-event` is a hard load error — having asked to be delivered to, there is no sensible fallback.)
+
+**Imports are the other direction and need no world at all.** All nine live on `world extension` and are inherited upward; a guest built against an older WIT simply never references the newer ones. This is why every v0.11-era plugin binary still loads today.
+
+**Lifecycle events are observe-only.** `handle-event`'s return value is discarded — a plugin cannot block a tool call or rewrite a prompt, and that is expressed in the types rather than checked at runtime. If you need to *refuse* something, that is [[Hooks]], the shell-command mechanism the user configures themselves. Plugin-side details: [[Plugin-Events]].
 
 ---
 
@@ -118,7 +151,8 @@ unsafe impl GlobalAlloc for BumpAlloc {
 static ALLOC: BumpAlloc = BumpAlloc;
 
 // Host imports. Note the trailing ret_area out-param — see "The ABI
-// trap" below.
+// trap" below. Declare only the ones you call; the rest of the nine
+// are in "The other host imports" below.
 #[link(wasm_import_module = "$root")]
 extern "C" {
     #[link_name = "host-log"]
@@ -307,6 +341,77 @@ The second trap: **export names must be the hyphenated WIT names verbatim**. `wa
 
 ---
 
+## The other host imports
+
+The template above declares three of the nine. The remaining six follow the same two shapes — one string in, or two strings in, one string out:
+
+```rust
+#[link(wasm_import_module = "$root")]
+extern "C" {
+    #[link_name = "host-store-get"]
+    fn host_store_get_raw(ptr: *const u8, len: usize, ret_area: *mut u8);
+    #[link_name = "host-notify"]
+    fn host_notify_raw(ptr: *const u8, len: usize, ret_area: *mut u8);
+    #[link_name = "host-set-context"]
+    fn host_set_context_raw(ptr: *const u8, len: usize, ret_area: *mut u8);
+    #[link_name = "host-send-user-message"]
+    fn host_send_user_message_raw(ptr: *const u8, len: usize, ret_area: *mut u8);
+
+    // Two string params flatten to two (ptr, len) pairs, then ret_area.
+    #[link_name = "host-store-set"]
+    fn host_store_set_raw(
+        k_ptr: *const u8, k_len: usize,
+        v_ptr: *const u8, v_len: usize,
+        ret_area: *mut u8,
+    );
+    #[link_name = "host-call-tool"]
+    fn host_call_tool_raw(
+        n_ptr: *const u8, n_len: usize,
+        a_ptr: *const u8, a_len: usize,
+        ret_area: *mut u8,
+    );
+}
+
+unsafe fn call_host_str2(
+    f: unsafe extern "C" fn(*const u8, usize, *const u8, usize, *mut u8),
+    a: &str,
+    b: &str,
+) -> String {
+    let ret_area = ALLOC.alloc(Layout::from_size_align_unchecked(8, 4));
+    f(a.as_ptr(), a.len(), b.as_ptr(), b.len(), ret_area);
+    let ptr = ret_area.cast::<u32>().read() as *const u8;
+    let len = ret_area.cast::<u32>().add(1).read() as usize;
+    read_string(ptr, len)
+}
+```
+
+Every one of these returns either a useful string or an `error: `-prefixed one — including a *refusal*, when the user did not grant the capability. Check the prefix; do not assume success. `host-store-get` is the one exception worth remembering: an absent key reads as `""`, not an error.
+
+If a signature is wrong, you find out at `wasm-tools component new`, not at runtime — same as the ABI trap above.
+
+### Stubs for a higher world
+
+Targeting `extension-commands` or `extension-events` means every export below it must exist. If you register no commands:
+
+```rust
+#[export_name = "list-commands"]
+pub unsafe extern "C" fn list_commands() -> *mut u8 {
+    string_result("[]".to_string())
+}
+
+#[export_name = "execute-command"]
+pub unsafe extern "C" fn execute_command(
+    _n_ptr: *const u8, _n_len: usize,
+    _a_ptr: *const u8, _a_len: usize,
+) -> *mut u8 {
+    string_result(r#"{"error":"this plugin registers no commands"}"#.to_string())
+}
+```
+
+An `execute-command` action object is single-key: `{"print": …}`, `{"send_user_message": …}` or `{"error": …}`.
+
+---
+
 ## Step 3: Build (three steps, none optional)
 
 Run this **from the nanopi repo root**, because `wit/` is resolved relative to it:
@@ -325,6 +430,8 @@ cargo build --manifest-path /path/to/my-plugin/Cargo.toml \
 wasm-tools component embed wit/ \
   /path/to/my-plugin/target/wasm32-wasip1/release/my_plugin.wasm \
   -o /tmp/embedded.wasm --world extension
+#    ... or --world extension-commands / --world extension-events,
+#    but then every export of the worlds below must exist (see above)
 
 # 3. module -> component
 wasm-tools component new /tmp/embedded.wasm \
@@ -402,5 +509,6 @@ if body.starts_with("error: ") {
 ## Next
 
 - Debug your tools without an LLM → [[Debugging-Plugins]]
-- Full capability semantics → [[Plugin-Capabilities]]
-- Lifecycle hooks (the other extension mechanism) → [[Hooks]]
+- Full capability semantics, gate by gate → [[Plugin-Capabilities]]
+- Subscribing to lifecycle events from a plugin → [[Plugin-Events]]
+- Lifecycle hooks (the other extension mechanism, and the only one that can refuse) → [[Hooks]]

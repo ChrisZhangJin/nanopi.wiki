@@ -2,7 +2,7 @@
 
 # 写一个 nanopi 插件
 
-> **对应 v0.11.0**（`f76e5af`）。本页每条命令都在 Linux + wasmtime 19 上实跑过。
+> **对应 v0.12.0**（`3a762b1`）。本页的构建命令都在 Linux + wasmtime 19 上实跑过。
 > 接口定义以仓库 `wit/nanopi-extension.wit` 为准；若与本页不符，以仓库为准。
 
 ---
@@ -11,23 +11,56 @@
 
 插件是一个**独立的 WASM component**，不是链接 nanopi 的 crate。它不 `use nanopi::...`，唯一的依赖通常只有 `serde_json`。
 
-宿主和插件的全部约定就是 `wit/nanopi-extension.wit` 里那个 world：
+宿主和插件的全部约定就是 `wit/nanopi-extension.wit`，它声明了**三个 world**：
 
 ```wit
 world extension {
-    import host-log:      func(level: u8, message: string);
-    import host-fs-read:  func(path: string) -> string;
-    import host-http-get: func(url: string) -> string;
+    import host-log:               func(level: u8, message: string);
+    import host-fs-read:           func(path: string) -> string;
+    import host-http-get:          func(url: string) -> string;
+    import host-store-get:         func(key: string) -> string;
+    import host-store-set:         func(key: string, value: string) -> string;
+    import host-notify:            func(text: string) -> string;
+    import host-set-context:       func(text: string) -> string;
+    import host-call-tool:         func(name: string, args-json: string) -> string;
+    import host-send-user-message: func(text: string) -> string;
 
     export list-tools:   func() -> string;
     export execute-tool: func(name: string, args-json: string) -> string;
+}
+
+world extension-commands {
+    include extension;
+    export list-commands:   func() -> string;
+    export execute-command: func(name: string, args: string) -> string;
+}
+
+world extension-events {
+    include extension-commands;
+    export list-events:  func() -> string;
+    export handle-event: func(event: string, payload-json: string) -> string;
 }
 ```
 
 - `list-tools` 在加载时调用一次，返回工具的 JSON 数组（含 JSON Schema）。不导出它的 component 会被判定为"不是 nanopi extension"。
 - `execute-tool` 每次工具调用一次，返回 `{"content": "...", "is_error": false}`。
+- 除 `host-log` 和 `host-notify` 之外的每个导入，如果用户没在该插件的 `[[extensions]]` 条目里授权，调用一律被拒。拒绝是带内的 `error: ` 前缀字符串，不是 trap。完整语义见 [[Plugin-Capabilities-zh]]。
 
-**注意这个 world 里*没有*的东西：hooks。** 插件收不到任何生命周期事件——world 就是上面这些导出，加上 `list-commands` / `execute-command`。hooks 是另一套独立机制，基于 shell 命令；如果你想观察或否决 agent 的生命周期而不是新增工具，见 [[生命周期 hooks|Hooks-zh]]。
+### 选一个 world，选够用的那个
+
+三个 world 是**一条线性阶梯**，不是格：
+
+```
+extension  ⊂  extension-commands  ⊂  extension-events
+```
+
+**WIT 表达不了"可选导出"。** 只要 world 声明了某个导出而 module 没实现，`wasm-tools component new` 就失败——所以选了更高的 world，就必须把下面各层的导出**全部**实现，哪怕你根本不用。一个只想收事件的插件得把 `list-commands` 写成返回 `"[]"`，`execute-command` 写成返回一个 error；两行 stub，这是不想"今天四个 world、下个特性八个"所付的代价。
+
+宿主比工具链宽松：`list-commands`、`execute-command` 和 `list-events` 在宿主侧都是**可选解析**的，所以按旧 world 编译的插件照样能加载。逼你写 stub 的是 guest 侧的构建。（一个例外：如果 `list-events` 报了事件而没有 `handle-event`，那是硬性加载失败——既然申请了投递，就没有合理的兜底。）
+
+**导入是反方向的，根本不需要新 world。** 九个导入全在 `world extension` 上、向上继承；按旧 WIT 编译的 guest 压根不引用新导入。这就是 v0.11 时期的插件二进制今天照样能加载的原因。
+
+**生命周期事件只能观察。** `handle-event` 的返回值被丢弃——插件拦不住工具调用，也改不了 prompt，而且这是写在类型里的，不是运行时检查。要**否决**什么，那是 [[生命周期 hooks|Hooks-zh]]：由用户自己配置的 shell 机制。插件侧细节见 [[插件事件订阅|Plugin-Events-zh]]。
 
 ---
 
@@ -114,6 +147,7 @@ unsafe impl GlobalAlloc for BumpAlloc {
 static ALLOC: BumpAlloc = BumpAlloc;
 
 // 宿主导入。注意 ret_area 是尾部出参 —— 见下方「ABI 陷阱」。
+// 只声明你真的会调的；九个导入里剩下的见下方「其余宿主导入」。
 #[link(wasm_import_module = "$root")]
 extern "C" {
     #[link_name = "host-log"]
@@ -297,6 +331,77 @@ fn dispatch(name: &str, args_json: &str) -> String {
 
 ---
 
+## 其余宿主导入
+
+上面的模板只声明了九个里的三个。剩下六个就两种形状——一个字符串进、或两个字符串进，都是一个字符串出：
+
+```rust
+#[link(wasm_import_module = "$root")]
+extern "C" {
+    #[link_name = "host-store-get"]
+    fn host_store_get_raw(ptr: *const u8, len: usize, ret_area: *mut u8);
+    #[link_name = "host-notify"]
+    fn host_notify_raw(ptr: *const u8, len: usize, ret_area: *mut u8);
+    #[link_name = "host-set-context"]
+    fn host_set_context_raw(ptr: *const u8, len: usize, ret_area: *mut u8);
+    #[link_name = "host-send-user-message"]
+    fn host_send_user_message_raw(ptr: *const u8, len: usize, ret_area: *mut u8);
+
+    // 两个 string 参数会摊平成两组 (ptr, len)，再跟 ret_area。
+    #[link_name = "host-store-set"]
+    fn host_store_set_raw(
+        k_ptr: *const u8, k_len: usize,
+        v_ptr: *const u8, v_len: usize,
+        ret_area: *mut u8,
+    );
+    #[link_name = "host-call-tool"]
+    fn host_call_tool_raw(
+        n_ptr: *const u8, n_len: usize,
+        a_ptr: *const u8, a_len: usize,
+        ret_area: *mut u8,
+    );
+}
+
+unsafe fn call_host_str2(
+    f: unsafe extern "C" fn(*const u8, usize, *const u8, usize, *mut u8),
+    a: &str,
+    b: &str,
+) -> String {
+    let ret_area = ALLOC.alloc(Layout::from_size_align_unchecked(8, 4));
+    f(a.as_ptr(), a.len(), b.as_ptr(), b.len(), ret_area);
+    let ptr = ret_area.cast::<u32>().read() as *const u8;
+    let len = ret_area.cast::<u32>().add(1).read() as usize;
+    read_string(ptr, len)
+}
+```
+
+这些函数返回的要么是有用的字符串，要么是 `error: ` 前缀的字符串——**没授权时的拒绝也走这条路**。所以永远先看前缀，别默认成功。唯一值得记住的例外是 `host-store-get`：key 不存在时读到的是 `""`，不是 error。
+
+签名写错的话，你会在 `wasm-tools component new` 这一步发现，而不是运行时——和上面的 ABI 陷阱一样。
+
+### 选高层 world 时要写的 stub
+
+选了 `extension-commands` 或 `extension-events`，下面各层的导出都必须存在。如果你不注册任何命令：
+
+```rust
+#[export_name = "list-commands"]
+pub unsafe extern "C" fn list_commands() -> *mut u8 {
+    string_result("[]".to_string())
+}
+
+#[export_name = "execute-command"]
+pub unsafe extern "C" fn execute_command(
+    _n_ptr: *const u8, _n_len: usize,
+    _a_ptr: *const u8, _a_len: usize,
+) -> *mut u8 {
+    string_result(r#"{"error":"this plugin registers no commands"}"#.to_string())
+}
+```
+
+`execute-command` 的返回是单键 action 对象，三者之一：`{"print": …}`、`{"send_user_message": …}`、`{"error": …}`。
+
+---
+
 ## 步骤 3：构建（三步，缺一不可）
 
 **必须从 nanopi 仓库根目录跑**，因为 `wit/` 是仓库相对路径：
@@ -312,6 +417,8 @@ cargo build --manifest-path /path/to/my-plugin/Cargo.toml \
 wasm-tools component embed wit/ \
   /path/to/my-plugin/target/wasm32-wasip1/release/my_plugin.wasm \
   -o /tmp/embedded.wasm --world extension
+#    ... 也可以是 --world extension-commands / --world extension-events，
+#    但那样下面各层的导出必须全部存在（见上文）
 
 # 3. module → component
 wasm-tools component new /tmp/embedded.wasm \
@@ -410,5 +517,6 @@ if body.starts_with("error: ") {
 ## 下一步
 
 - 不启动 LLM 就调试你的工具 → [[Debugging-Plugins-zh]]
-- 能力门的完整语义 → [[Plugin-Capabilities-zh]]
-- 生命周期 hooks（另一套扩展机制）→ [[生命周期 hooks|Hooks-zh]]
+- 能力门的完整语义，逐个门 → [[Plugin-Capabilities-zh]]
+- 在插件里订阅生命周期事件 → [[插件事件订阅|Plugin-Events-zh]]
+- 生命周期 hooks（另一套扩展机制，也是唯一能否决的那套）→ [[生命周期 hooks|Hooks-zh]]
