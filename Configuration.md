@@ -2,7 +2,7 @@
 
 # Configuration
 
-> **Tracks v0.11.0** (`f76e5af`). Implemented in `src/config.rs` (`load_config` / `merge`).
+> **Tracks v0.12.0** (`3a762b1`). Implemented in `src/config.rs` (`load_config` / `merge`).
 > The full field list lives in `config.toml.example` at the repo root.
 
 ---
@@ -116,15 +116,48 @@ The inline form warns on every start:
 ```toml
 [[extensions]]
 path = "/abs/path/plugin.component.wasm"   # file, or a directory
-max_files = 64            # cap when path is a directory; default 64
-allow_fs = false          # host-fs-read; default off
-allow_network = false     # host-http-get; default off
-url_allowlist = []        # empty denies everything
+max_files = 64             # cap when path is a directory; default 64
+allow_fs = false           # host-fs-read
+allow_network = false      # host-http-get
+url_allowlist = []         # hosts host-http-get may reach; empty denies everything
+allow_store = false        # host-store-get / host-store-set        (v0.12)
+allow_context = false      # host-set-context                       (v0.12)
+allow_tools = []           # host-call-tool, PER TOOL BY NAME       (v0.12)
+allow_send_message = false # host-send-user-message                 (v0.12)
+events = []                # lifecycle events this plugin may OBSERVE (v0.12)
 ```
 
-Full capability semantics: [[Plugin-Capabilities]].
+Every one of those defaults is the closed position. `false` for the four booleans, and `[]` — which **denies everything, not "allows everything"** — for the three lists.
+
+| Field | Default | Grants |
+|---|---|---|
+| `allow_fs` | `false` | read files under the working directory |
+| `allow_network` + `url_allowlist` | `false`, `[]` | HTTP(S) GET to allowlisted hosts only |
+| `allow_store` | `false` | a keyed JSON store that survives a restart |
+| `allow_context` | `false` | text folded into the model's system prompt each turn |
+| `allow_tools` | `[]` | calling the **named** built-in tools (`bash`, `edit`, `find`, `grep`, `ls`, `read`, `write`) |
+| `allow_send_message` | `false` | starting or steering a turn — **this one costs money** |
+| `events` | `[]` | observing lifecycle events, by PI name |
+
+`allow_tools` is a list rather than a boolean on purpose: `allow_tools = ["bash"]` is arbitrary command execution and makes every other grant on that plugin decorative, while `allow_tools = ["find", "read"]` says "may walk and read, may not write or exec". No per-plugin flag can express that difference. A name in the list that is not a built-in is a **load error for that plugin**, naming the valid ones.
+
+Full capability semantics: [[Plugin-Capabilities]]. Event subscriptions: [[Plugin-Events]].
 
 When `path` points at a directory it is scanned **one level deep, non-recursively**, and every `.wasm` found is loaded.
+
+### A misspelled grant is a load error, not a silent no-op (v0.12)
+
+`[[extensions]]` carries `#[serde(deny_unknown_fields)]`. So this does not start:
+
+```toml
+[[extensions]]
+path = "/abs/path/plugin.wasm"
+allow_stroe = true          # ← config fails to load, naming the field
+```
+
+The failure it prevents is the one you cannot see: before v0.12 that typo parsed fine, granted nothing, and left the user believing their plugin had a store. A grant that was asked for and not received has to be loud, because the symptom otherwise shows up as an unexplained `error: store access denied` from inside a plugin — which reads like the plugin's bug.
+
+Note the asymmetry. An unknown key is a hard config error; an unknown *event name* inside `events` is only a warning at plugin load, naming the valid names. That is deliberate: `[[extensions]]` as a whole must stay ignorable-with-a-warning in the stock (non-`wasm`) binary, so nothing inside `events` can be allowed to abort a config load.
 
 ---
 
@@ -133,3 +166,4 @@ When `path` points at a directory it is scanned **one level deep, non-recursivel
 - Every `[hooks.*]` event in detail → [[Hooks]]
 - Writing a plugin → [[Plugin-Development]]
 - Capability gates → [[Plugin-Capabilities]]
+- Letting a plugin observe lifecycle events → [[Plugin-Events]]
