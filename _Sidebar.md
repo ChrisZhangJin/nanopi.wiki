@@ -7,6 +7,7 @@
 - [[Hooks]]
 - [[Plugin Development|Plugin-Development]]
 - [[Plugin Capabilities|Plugin-Capabilities]]
+- [[Plugin Events|Plugin-Events]]
 - [[Debugging Plugins|Debugging-Plugins]]
 
 **中文**
@@ -16,8 +17,9 @@
 - [[生命周期 hooks|Hooks-zh]]
 - [[写插件|Plugin-Development-zh]]
 - [[能力门|Plugin-Capabilities-zh]]
+- [[插件事件订阅|Plugin-Events-zh]]
 - [[调试插件|Debugging-Plugins-zh]]
 
 ---
-<sub>v0.11.0 · source of truth:
+<sub>v0.12.0 · source of truth:
 `wit/nanopi-extension.wit`</sub>
